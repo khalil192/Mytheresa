@@ -3,14 +3,21 @@ package main
 import (
 	"context"
 	"fmt"
+	catalogHandler "github.com/mytheresa/go-hiring-challenge/app/catalog/handler"
+	categoryHandler "github.com/mytheresa/go-hiring-challenge/app/category/handler"
+
+	catalogSrv "github.com/mytheresa/go-hiring-challenge/app/catalog/service"
+	categorySrv "github.com/mytheresa/go-hiring-challenge/app/category/service"
+
+	"gorm.io/gorm"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/joho/godotenv"
-	"github.com/mytheresa/go-hiring-challenge/app/catalog"
 	"github.com/mytheresa/go-hiring-challenge/app/database"
 	"github.com/mytheresa/go-hiring-challenge/models"
 )
@@ -26,21 +33,15 @@ func main() {
 	defer stop()
 
 	// Initialize database connection
-	db, close := database.New(
+	db, closeDB := database.New(
 		os.Getenv("POSTGRES_USER"),
 		os.Getenv("POSTGRES_PASSWORD"),
 		os.Getenv("POSTGRES_DB"),
 		os.Getenv("POSTGRES_PORT"),
 	)
-	defer close()
+	defer closeDB()
 
-	// Initialize handlers
-	prodRepo := models.NewProductsRepository(db)
-	cat := catalog.NewCatalogHandler(prodRepo)
-
-	// Set up routing
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /catalog", cat.HandleGet)
+	mux := setupRouter(db)
 
 	// Set up the HTTP server
 	srv := &http.Server{
@@ -55,11 +56,42 @@ func main() {
 			log.Fatalf("Server failed: %s", err)
 		}
 
-		log.Println("Server stopped gracefully")
 	}()
 
 	<-ctx.Done()
 	log.Println("Shutting down server...")
-	srv.Shutdown(ctx)
+
+	timeOutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := srv.Shutdown(timeOutCtx); err != nil {
+		log.Fatalf("Server forced to shutdown: %s", err)
+	}
+
+	log.Println("Server stopped gracefully")
+
 	stop()
+}
+
+func setupRouter(db *gorm.DB) *http.ServeMux {
+	prodRepo := models.NewProductsRepository(db)
+	categoryRepo := models.NewCategoryRepository(db)
+
+	catalogS := catalogSrv.NewService(prodRepo)
+	categoryS := categorySrv.NewService(categoryRepo)
+
+	catalogH := catalogHandler.NewCatalogHandler(catalogS)
+	categoryH := categoryHandler.NewCategoryHandler(categoryS)
+
+	mux := http.NewServeMux()
+
+	// Catalog Endpoints
+	mux.HandleFunc("GET /catalog", catalogH.HandleGet)
+	mux.HandleFunc("GET /catalog/{code}", catalogH.HandleGetDetails)
+
+	// Category Endpoints
+	mux.HandleFunc("GET /categories", categoryH.HandleGet)
+	mux.HandleFunc("POST /categories", categoryH.HandleCreateCategory)
+
+	return mux
 }
